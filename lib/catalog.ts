@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { normalize } from './normalize';
+import { maakZoeker, type Rij, type Zoeker } from './zoeken';
 import type { CatalogSong } from './types';
 
-/** [id, titel, artiest, genormaliseerd zoekveld] — zie scripts/prepare-catalog.mjs */
-type Row = [string, string, string, string];
+/** [id, titel, artiest, vlag] — zie scripts/prepare-catalog.mjs en lib/zoeken.ts */
+type Row = Rij;
 
 export class CatalogusOntbreekt extends Error {
   constructor() {
@@ -17,6 +17,7 @@ export class CatalogusOntbreekt extends Error {
 
 let rows: Row[] | null = null;
 let byId: Map<string, number> | null = null;
+let zoeker: Zoeker | null = null;
 
 /**
  * Laadt de catalogus één keer per serverless-instantie (module scope), zodat
@@ -46,49 +47,14 @@ export function getSongById(id: string): CatalogSong | null {
   const index = byId!.get(id);
   if (index === undefined) return null;
   const row = rows![index];
-  return { id: row[0], titel: row[1], artiest: row[2] };
+  return { id: row[0], titel: row[1], artiest: row[2], ...((row[3] ?? '').includes('c') ? { community: true as const } : {}) };
 }
 
 /**
- * Zoekt genormaliseerd in "titel artiest". Alle losse woorden uit de zoekterm
- * moeten voorkomen, zodat "hazes bloed" ook "Bloed, Zweet & Tranen" vindt.
- * Sortering: vroegste treffer eerst, daarna het kortste veld.
+ * Zoekt in titel en artiest, zonder hoofdletters, accenten en leestekens, met tikfouten en de
+ * beste overeenkomst bovenaan (lib/zoeken.ts). De index wordt één keer per instantie gebouwd.
  */
 export function zoek(query: string, limiet = 20): CatalogSong[] {
-  const genormaliseerd = normalize(query);
-  if (genormaliseerd.length < 2) return [];
-
-  const termen = genormaliseerd.split(' ').filter(Boolean);
-  const alle = laad();
-
-  const treffers: { row: Row; positie: number }[] = [];
-
-  for (const row of alle) {
-    const veld = row[3];
-
-    let positie = -1;
-    let alleGevonden = true;
-    for (const term of termen) {
-      const index = veld.indexOf(term);
-      if (index === -1) {
-        alleGevonden = false;
-        break;
-      }
-      if (positie === -1 || index < positie) positie = index;
-    }
-    if (!alleGevonden) continue;
-
-    treffers.push({ row, positie });
-
-    // Ruim genoeg om nog zinnig te kunnen sorteren, maar niet de hele catalogus.
-    if (treffers.length >= limiet * 25) break;
-  }
-
-  treffers.sort((a, b) => a.positie - b.positie || a.row[3].length - b.row[3].length);
-
-  return treffers.slice(0, limiet).map(({ row }) => ({
-    id: row[0],
-    titel: row[1],
-    artiest: row[2],
-  }));
+  zoeker ??= maakZoeker(laad());
+  return zoeker.zoek(query, limiet);
 }

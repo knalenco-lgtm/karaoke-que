@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "prepare-catalog": "node scripts/prepare-catalog.mjs",
-    "test:api": "node scripts/test-api.mjs"
+    "test:api": "node scripts/test-api.mjs",
+    "test:zoek": "node scripts/test-zoek.mjs"
   },
   "dependencies": {
     "@upstash/redis": "^1.38.0",

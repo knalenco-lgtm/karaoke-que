@@ -109,4 +109,6 @@ export interface CatalogSong {
   id: string;
   titel: string;
   artiest: string;
+  /** Een nummer uit de communitycatalogus van KaraFun (klein label in de zoekresultaten). */
+  community?: true;
 }

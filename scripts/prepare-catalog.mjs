@@ -5,7 +5,8 @@
  * De KaraFun-CSV is puntkomma-gescheiden met quoted velden:
  *   Id;Title;Artist;Year;Duo;Explicit;"Date Added";Styles;Languages
  *
- * Output: array van tuples [id, titel, artiest, genormaliseerd zoekveld].
+ * Output: array van tuples [id, titel, artiest, vlag, jaar]; vlag "n" Nederlands, "e" Engels, anders "".
+ * Het zoekveld maakt lib/zoeken.ts zelf bij het laden (één plek voor het normaliseren).
  * Tuples i.p.v. objecten scheelt ~40% bestandsgrootte bij 85k nummers.
  */
 
@@ -80,10 +81,7 @@ function parseCsv(text, delimiter) {
   return rows;
 }
 
-/**
- * Genormaliseerd zoekveld: kleine letters, zonder accenten en zonder leestekens.
- * Moet exact overeenkomen met normalize() in lib/normalize.ts.
- */
+/** Alleen voor de kolomkoppen en de sortering. */
 function normalize(input) {
   return input
     .normalize('NFD')
@@ -117,6 +115,8 @@ const findCol = (...names) => {
 const idCol = findCol('id', 'song id', 'songid');
 const titleCol = findCol('title', 'titel', 'song', 'song title');
 const artistCol = findCol('artist', 'artiest', 'artists');
+const yearCol = findCol('year', 'jaar');
+const langCol = findCol('languages', 'language', 'talen');
 
 if (titleCol === -1 || artistCol === -1) {
   console.error(`Kolommen "Title"/"Artist" niet gevonden. Header: ${rows[0].join(' | ')}`);
@@ -137,11 +137,15 @@ for (let i = 1; i < rows.length; i++) {
   if (seen.has(id)) continue;
   seen.add(id);
 
-  catalog.push([id, titel, artiest, normalize(`${titel} ${artiest}`)]);
+  const talen = langCol !== -1 ? (row[langCol] ?? '').toLowerCase() : '';
+  const vlag = talen.includes('dutch') ? 'n' : talen.includes('english') ? 'e' : '';
+  const jaar = yearCol !== -1 ? Number.parseInt(row[yearCol] ?? '', 10) || 0 : 0;
+  catalog.push([id, titel, artiest, vlag, jaar]);
 }
 
 // Alfabetisch op zoekveld: geeft stabiele, voorspelbare volgorde bij gelijke score.
-catalog.sort((a, b) => (a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0));
+const sleutel = new Map(catalog.map((r) => [r, normalize(`${r[1]} ${r[2]}`)]));
+catalog.sort((a, b) => (sleutel.get(a) < sleutel.get(b) ? -1 : sleutel.get(a) > sleutel.get(b) ? 1 : 0));
 
 writeFileSync(JSON_PATH, JSON.stringify(catalog));
 

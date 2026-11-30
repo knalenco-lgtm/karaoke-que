@@ -215,7 +215,14 @@ export function SongSearch({ zangerNaam, onAanvragen, geblokkeerdeReden }: Props
               >
                 <span className="min-w-0">
                   <span className="block truncate font-semibold">{song.titel}</span>
-                  <span className="block truncate text-sm text-tekst/60">{song.artiest}</span>
+                  <span className="block truncate text-sm text-tekst/60">
+                    {song.artiest}
+                    {song.community && (
+                      <span className="ml-2 rounded border border-white/25 px-1.5 py-px text-[10px] tracking-wider uppercase">
+                        Community
+                      </span>
+                    )}
+                  </span>
                 </span>
               </button>
             </li>
