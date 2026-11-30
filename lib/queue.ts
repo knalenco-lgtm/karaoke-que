@@ -8,6 +8,7 @@ import {
   MAX_ZANGER_LENGTE,
   VERRASSING_BESCHERMDE_TOP,
   VERRASSING_MIN_RIJ,
+  WISSEL_BESCHERMDE_TOP,
 } from './constants';
 
 /** Bewaartermijn van afgeronde/verwijderde aanvragen (alleen nog voor debug). */
@@ -176,7 +177,7 @@ async function leesToestand(code: string): Promise<Toestand> {
   if (Object.keys(showRuw).length === 0) {
     throw new QueueError('Deze show-code bestaat niet (meer). Vraag de host om de juiste code.', 404, 'SHOW');
   }
-  const show: ShowInfo = { code, naam: String(showRuw.naam ?? ''), scoresAan: Number(showRuw.scoresUit ?? 0) !== 1 };
+  const show: ShowInfo = { code, naam: String(showRuw.naam ?? ''), scoresAan: Number(showRuw.scoresUit ?? 0) !== 1, wisselenAan: Number(showRuw.wisselenUit ?? 0) !== 1 };
 
   const requests: KaraokeRequest[] = [];
   const wezen: string[] = [];
@@ -351,10 +352,13 @@ export async function leesWachtrij(code: string, deviceId: string | null): Promi
   const toestand = await huidigeToestand(code, nu);
   const maakEntry = (r: KaraokeRequest) => naarEntry(r, deviceId);
 
+  // Een momentopname van vóór de schakelaar kent `wisselenAan` niet: dan aan.
+  const wisselenAan = toestand.show.wisselenAan !== false;
   const wachtrij = toestand.requests
     .filter((r) => r.status === 'queued')
     .sort(opVolgorde)
-    .map(maakEntry);
+    .map(maakEntry)
+    .map((e, i) => (e.isMijn && wisselenAan && i >= WISSEL_BESCHERMDE_TOP ? { ...e, magWisselen: true } : e));
 
   const spelend = toestand.requests.find((r) => r.status === 'playing');
 
@@ -365,7 +369,7 @@ export async function leesWachtrij(code: string, deviceId: string | null): Promi
     : 0;
 
   return {
-    show: { ...toestand.show, scoresAan },
+    show: { ...toestand.show, scoresAan, wisselenAan },
     nuAanDeBeurt: spelend ? maakEntry(spelend) : null,
     wachtrij,
     eigenAanvragen,
@@ -587,6 +591,13 @@ export async function hostScores(code: string, aan: boolean): Promise<{ scoresAa
   return { scoresAan: aan };
 }
 
+/** Gasten mogen hun eigen nummer wisselen, of niet (de host; fase 22.2 van de Showcomposer). */
+export async function hostWisselen(code: string, aan: boolean): Promise<{ wisselenAan: boolean }> {
+  await getRedis().hset(SHOW_KEYS.show(code), { wisselenUit: aan ? 0 : 1 });
+  await vergeetSnapshot(code);
+  return { wisselenAan: aan };
+}
+
 async function haalOp(code: string, requestId: string): Promise<KaraokeRequest> {
   const raw = await getRedis().hgetall(keys(code).request(requestId));
   const request = parseRequest(requestId, raw as Record<string, unknown> | null);
@@ -677,6 +688,77 @@ export async function hostSkip(code: string, requestId: string): Promise<void> {
     verrassingOp: 0,
   });
   await vergeetSnapshot(code);
+}
+
+/**
+ * Een aanvraag naar een plek in de rij (1 = de volgende); de anderen schuiven op. Dezelfde
+ * volgnummers worden opnieuw uitgedeeld, zodat nieuwe aanvragen achteraan blijven komen.
+ */
+export async function hostVerplaats(code: string, requestId: string, positie: number): Promise<{ positie: number }> {
+  const K = keys(code);
+  return metSlot(K, 'start', async () => {
+    await vergeetSnapshot(code);
+    const { requests } = await leesToestand(code);
+    const rij = requests.filter((r) => r.status === 'queued').sort(opVolgorde);
+    const doel = rij.find((r) => r.id === requestId);
+    if (!doel) throw new QueueError('Deze aanvraag staat niet (meer) in de wachtrij.', 409, 'WEG');
+    const naar = Math.max(1, Math.min(rij.length, Math.round(Number(positie)) || 1));
+    const zonder = rij.filter((r) => r.id !== requestId);
+    const nieuw = [...zonder.slice(0, naar - 1), doel, ...zonder.slice(naar - 1)];
+    const wijzigingen = herverdeelVolgnummers(rij, nieuw);
+    if (wijzigingen.length > 0) {
+      const pipe = getRedis().pipeline();
+      for (const { request, arrivalSeq } of wijzigingen) pipe.hset(K.request(request.id), { arrivalSeq });
+      // Met de hand verplaatst: een verrassingskeuze vervalt.
+      pipe.hset(K.request(requestId), { verrassingOp: 0 });
+      await pipe.exec();
+    }
+    await vergeetSnapshot(code);
+    return { positie: naar };
+  });
+}
+
+/** De naam van de zanger en de tweede zanger verbeteren (een tikfout); ook bij het nummer dat nu speelt. */
+export async function hostWijzig(code: string, requestId: string, input: { zangerNaam?: string; extraSingers?: unknown }): Promise<void> {
+  const request = await haalOp(code, requestId);
+  if (!['queued', 'playing'].includes(request.status)) throw new QueueError('Deze aanvraag staat niet meer in de wachtrij.', 409, 'WEG');
+  const velden: Record<string, string> = {};
+  if (input.zangerNaam !== undefined) {
+    const naam = input.zangerNaam.trim().slice(0, MAX_ZANGER_LENGTE);
+    if (naam.length < 1) throw new QueueError('Vul de naam van de zanger in.');
+    velden.zangerNaam = naam;
+  }
+  if (input.extraSingers !== undefined) velden.extraSingers = JSON.stringify(normaliseerExtraZangers(input.extraSingers));
+  if (Object.keys(velden).length === 0) return;
+  await getRedis().hset(keys(code).request(requestId), velden);
+  await vergeetSnapshot(code);
+}
+
+/**
+ * Een ander nummer op dezelfde plek in de rij. De host mag dat bij elke aanvraag in de rij; een gast
+ * (`deviceId`) alleen bij zijn eigen aanvraag, als wisselen aan staat en hij niet bij de volgende drie hoort.
+ */
+export async function wisselNummer(code: string, requestId: string, songId: string, deviceId: string | null): Promise<{ titel: string; artiest: string }> {
+  const song = getSongById(songId);
+  if (!song) throw new QueueError('Dit nummer staat niet in de KaraFun-catalogus.', 404);
+  const K = keys(code);
+  return metSlot(K, 'start', async () => {
+    await vergeetSnapshot(code);
+    const { requests, show } = await leesToestand(code);
+    const rij = requests.filter((r) => r.status === 'queued').sort(opVolgorde);
+    const plek = rij.findIndex((r) => r.id === requestId);
+    if (plek === -1) throw new QueueError('Deze aanvraag staat niet (meer) in de wachtrij.', 409, 'WEG');
+    if (deviceId !== null) {
+      if (rij[plek].deviceId !== deviceId) throw new QueueError('Dit is niet jouw aanvraag.', 403);
+      if (!show.wisselenAan) throw new QueueError('Wisselen staat uit. Vraag het aan de host.', 409, 'WISSEL_UIT');
+      if (plek < WISSEL_BESCHERMDE_TOP) throw new QueueError('Je bent bijna aan de beurt: wisselen kan niet meer. Vraag het aan de host.', 409, 'BIJNA');
+    }
+    if (rij[plek].songId === song.id) return { titel: song.titel, artiest: song.artiest };
+    if (requests.some((r) => r.songId === song.id)) throw new QueueError('Dit nummer staat al in de rij (of wordt nu gezongen).', 409, 'DUBBEL');
+    await getRedis().hset(K.request(requestId), { songId: song.id, titel: song.titel, artiest: song.artiest });
+    await vergeetSnapshot(code);
+    return { titel: song.titel, artiest: song.artiest };
+  });
 }
 
 export async function hostVerwijder(code: string, requestId: string): Promise<void> {

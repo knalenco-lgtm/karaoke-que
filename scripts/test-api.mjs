@@ -991,11 +991,74 @@ async function actieveShows(show) {
   check('...en /go stuurt naar de codepagina', g.naar.searchParams.get('go') === '1');
 }
 
+/** Fase 22.2 van de Showcomposer: de rij bewerken (verplaatsen, naam verbeteren, nummer wisselen). */
+async function rijBewerken() {
+  console.log('\nDe rij bewerken (fase 22.2)');
+  const avond = (await api('/api/show', { method: 'POST', body: { naam: 'Bewerkavond' }, pin: PIN, show: false })).data;
+  const ah = (pad, o = {}) => api(pad, { ...o, show: avond.code });
+  const host = (body) => ah('/api/host', { method: 'POST', body, token: avond.spelerToken });
+  const songs = (await api('/api/songs?q=love')).data.resultaten.slice(0, 7);
+  const ids = [];
+  for (const [i, song] of songs.slice(0, 5).entries()) {
+    ids.push((await ah('/api/request', { method: 'POST', body: { songId: song.id, zangerNaam: `Gast ${i + 1}`, deviceId: `dev-bewerk-${i}` } })).data?.id);
+  }
+  const rij = async (deviceId) => (await ah(`/api/queue${deviceId ? `?deviceId=${deviceId}` : ''}`)).data;
+  const volgorde = async () => (await rij()).wachtrij.map((e) => e.id).join(',');
+  check('vijf aanvragen op volgorde van binnenkomst', (await volgorde()) === ids.join(','), await volgorde());
+
+  check('verplaatsen naar plek 1 (als volgende)', (await host({ actie: 'verplaats', requestId: ids[4], positie: 1 })).status === 200);
+  check('...de rest schuift op', (await volgorde()) === [ids[4], ids[0], ids[1], ids[2], ids[3]].join(','), await volgorde());
+  await host({ actie: 'verplaats', requestId: ids[4], positie: 3 });
+  check('omlaag naar plek 3', (await volgorde()) === [ids[0], ids[1], ids[4], ids[2], ids[3]].join(','), await volgorde());
+  await host({ actie: 'verplaats', requestId: ids[0], positie: 99 });
+  check('een te hoge plek is achteraan', (await volgorde()) === [ids[1], ids[4], ids[2], ids[3], ids[0]].join(','), await volgorde());
+  const later = (await ah('/api/request', { method: 'POST', body: { songId: songs[5].id, zangerNaam: 'Laatkomer', deviceId: 'dev-bewerk-laat' } })).data?.id;
+  check('een nieuwe aanvraag komt daarna gewoon achteraan', (await volgorde()).endsWith(`,${later}`), await volgorde());
+  check('verplaatsen van iets dat niet in de rij staat geeft 409', (await host({ actie: 'verplaats', requestId: '9999', positie: 1 })).status === 409);
+
+  check('de naam verbeteren', (await host({ actie: 'wijzig', requestId: ids[1], zangerNaam: ' Dora ', extraSingers: ['Tim'] })).status === 200);
+  const dora = (await rij()).wachtrij.find((e) => e.id === ids[1]);
+  check('...Nora heet nu Dora, met een tweede zanger', dora?.zangerNaam === 'Dora' && dora.extraSingers?.[0] === 'Tim', JSON.stringify(dora));
+  check('een lege naam mag niet', (await host({ actie: 'wijzig', requestId: ids[1], zangerNaam: '  ' })).status === 400);
+  await host({ actie: 'wijzig', requestId: ids[1], extraSingers: [] });
+  check('alleen de tweede zanger weghalen laat de naam staan', (await rij()).wachtrij.find((e) => e.id === ids[1])?.zangerNaam === 'Dora');
+
+  const wissel = await host({ actie: 'wissel', requestId: ids[1], songId: songs[6].id });
+  check('de host wisselt het nummer op dezelfde plek', wissel.status === 200 && wissel.data?.titel === songs[6].titel, JSON.stringify(wissel.data));
+  const na = (await rij()).wachtrij;
+  check('...zelfde plek, zelfde zanger, ander nummer', na[0].id === ids[1] && na[0].songId === songs[6].id && na[0].zangerNaam === 'Dora', JSON.stringify(na[0]));
+  check('wisselen naar een nummer dat al in de rij staat mag niet', (await host({ actie: 'wissel', requestId: ids[1], songId: na[1].songId })).data?.code === 'DUBBEL');
+  check('wisselen naar een nummer buiten de catalogus mag niet', (await host({ actie: 'wissel', requestId: ids[1], songId: 'nep' })).status === 404);
+
+  // Gasten: alleen het eigen nummer, niet bij de volgende drie.
+  const gast = (requestId, songId, deviceId) => ah('/api/request', { method: 'PATCH', body: { requestId, songId, deviceId } });
+  const eigenRij = await rij('dev-bewerk-0');
+  const mijn = eigenRij.wachtrij.find((e) => e.id === ids[0]);
+  const plek = eigenRij.wachtrij.findIndex((e) => e.id === ids[0]);
+  check('een gast verderop in de rij mag wisselen (magWisselen)', plek >= 3 && mijn?.magWisselen === true, `plek ${plek} ${JSON.stringify(mijn)}`);
+  const vrij = songs[1].id === na[0].songId ? songs[5].id : songs[1].id;
+  const vrijNummer = (await api('/api/songs?q=wonderwall')).data.resultaten[0];
+  const gewisseld = await gast(ids[0], vrijNummer.id, 'dev-bewerk-0');
+  check('...en wisselt zijn eigen nummer', gewisseld.status === 200 && (await rij()).wachtrij.find((e) => e.id === ids[0])?.songId === vrijNummer.id, JSON.stringify(gewisseld.data));
+  check('een gast mag het nummer van een ander niet wisselen', (await gast(ids[0], vrij, 'dev-bewerk-3')).status === 403);
+  const top = (await rij('dev-bewerk-4')).wachtrij;
+  const bijna = top.find((e) => e.isMijn);
+  check('bij de volgende drie geen magWisselen', top.indexOf(bijna) < 3 && !bijna.magWisselen, JSON.stringify(bijna));
+  check('...en wisselen wordt geweigerd', (await gast(bijna.id, songs[0].id, 'dev-bewerk-4')).data?.code === 'BIJNA');
+  check('wisselen uitzetten', (await host({ actie: 'wisselen', aan: false })).data?.wisselenAan === false);
+  check('...dan mag de gast het niet meer', (await gast(ids[0], songs[0].id, 'dev-bewerk-0')).data?.code === 'WISSEL_UIT');
+  check('...en de rij zegt het', (await rij('dev-bewerk-0')).show?.wisselenAan === false && !(await rij('dev-bewerk-0')).wachtrij.some((e) => e.magWisselen));
+  check('...de host mag het nog wel', (await host({ actie: 'wissel', requestId: ids[0], songId: songs[0].id })).status === 200);
+  await host({ actie: 'wisselen', aan: true });
+  check('wisselen weer aan', (await rij()).show?.wisselenAan === true);
+}
+
 try {
   await opzetten();
   const show = await showMaken();
   await testen();
   await faseDertien(show);
+  await rijBewerken();
   await actieveShows(show);
 } catch (error) {
   gefaald++;

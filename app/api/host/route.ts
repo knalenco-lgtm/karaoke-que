@@ -8,6 +8,10 @@ import {
   hostStart,
   hostVerrassing,
   hostVerwijder,
+  hostVerplaats,
+  hostWijzig,
+  hostWisselen,
+  wisselNummer,
   QueueError,
   uitslagBewaren,
 } from '@/lib/queue';
@@ -70,6 +74,22 @@ export async function POST(request: Request) {
       case 'verwijder':
         await hostVerwijder(code, requestId);
         break;
+      case 'verplaats':
+        // Fase 22.2: naar een plek in de rij (1 = de volgende).
+        return NextResponse.json({ ok: true, ...(await hostVerplaats(code, requestId, Number(body.positie))) });
+      case 'wijzig':
+        // Fase 22.2: de naam van de zanger of de tweede zanger verbeteren.
+        await hostWijzig(code, requestId, {
+          zangerNaam: body.zangerNaam === undefined ? undefined : tekst(body.zangerNaam),
+          extraSingers: body.extraSingers,
+        });
+        break;
+      case 'wissel':
+        // Fase 22.2: een ander nummer op dezelfde plek.
+        return NextResponse.json({ ok: true, ...(await wisselNummer(code, requestId, tekst(body.songId), null)) });
+      case 'wisselen':
+        // Gasten mogen hun eigen nummer wisselen, of niet.
+        return NextResponse.json({ ok: true, ...(await hostWisselen(code, body.aan !== false)) });
       case 'verrassing':
         return NextResponse.json({ ok: true, verrassing: await hostVerrassing(code) });
       default:

@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { SongSearch } from '@/components/SongSearch';
 import { QueueRow } from '@/components/QueueRow';
+import { NummerKiezer } from '@/components/NummerKiezer';
+import { Bevestig } from '@/components/HostRij';
 import { useQueue } from '@/components/useQueue';
 import { useBijnaAanDeBeurt, useMeldingen, type MeldingStatus } from '@/components/aandacht';
 import { api, ApiFout, getDeviceId, getNaam, getShow, setNaam, setShow } from '@/lib/client';
@@ -74,6 +76,8 @@ function Gasten({ onVerlopen }: { onVerlopen: (melding: string) => void }) {
   const [naam, setNaamState] = useState<string | null>(null);
   const [melding, setMelding] = useState<string | null>(null);
   const [bezigId, setBezigId] = useState<string | null>(null);
+  /** Ander nummer voor je eigen aanvraag: de zoeker en de bevestiging staan onder dat nummer. */
+  const [wissel, setWissel] = useState<{ id: string; nieuw: CatalogSong | null; fout?: string } | null>(null);
   /** Pas na de eerste aanvraag vragen we om meldingen — dan snapt de gast waarom. */
   const [toonMeldingUitleg, setToonMeldingUitleg] = useState(false);
   const { status: meldingStatus, vraagPermissie } = useMeldingen();
@@ -101,6 +105,21 @@ function Gasten({ onVerlopen }: { onVerlopen: (melding: string) => void }) {
       await ververs();
     } catch (error) {
       setMelding(error instanceof ApiFout ? error.message : 'Er ging iets mis.');
+    } finally {
+      setBezigId(null);
+    }
+  }
+
+  async function wisselNummer(id: string, song: CatalogSong) {
+    setBezigId(id);
+    try {
+      await api('/api/request', { method: 'PATCH', body: { requestId: id, songId: song.id, deviceId } });
+      setWissel(null);
+      setMelding(`Gewisseld: je zingt nu "${song.titel}". Je plek in de rij blijft hetzelfde.`);
+      await ververs();
+    } catch (error) {
+      setWissel({ id, nieuw: null, fout: error instanceof ApiFout ? error.message : 'Wisselen lukte niet.' });
+      await ververs();
     } finally {
       setBezigId(null);
     }
@@ -236,8 +255,46 @@ function Gasten({ onVerlopen }: { onVerlopen: (melding: string) => void }) {
                 entry={entry}
                 positie={i + 1}
                 eerstvolgende={i === 0}
+                onderActies={
+                  wissel?.id === entry.id ? (
+                    <div className="flex w-full flex-col gap-2">
+                      {wissel.fout && <p className="text-sm text-rose-300">{wissel.fout}</p>}
+                      {wissel.nieuw ? (
+                        <Bevestig
+                          vraag="Dit nummer in plaats van het oude?"
+                          uitleg={`${wissel.nieuw.titel} · ${wissel.nieuw.artiest}. Je plek in de rij blijft hetzelfde.`}
+                          ja="Ja, wisselen"
+                          bezig={bezigId === entry.id}
+                          onJa={() => wisselNummer(entry.id, wissel.nieuw!)}
+                          onNee={() => setWissel({ id: entry.id, nieuw: null })}
+                        />
+                      ) : (
+                        <>
+                          <NummerKiezer onKies={(song) => setWissel({ id: entry.id, nieuw: song })} />
+                          <button
+                            type="button"
+                            onClick={() => setWissel(null)}
+                            className="min-h-11 rounded-lg border border-white/15 text-sm text-tekst/70 active:bg-white/10"
+                          >
+                            Annuleren
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ) : undefined
+                }
                 acties={
                   entry.isMijn ? (
+                    <div className="flex shrink-0 flex-col gap-1.5">
+                    {entry.magWisselen && (
+                      <button
+                        type="button"
+                        onClick={() => setWissel(wissel?.id === entry.id ? null : { id: entry.id, nieuw: null })}
+                        className="min-h-11 rounded-xl border border-white/15 px-3 text-xs text-tekst/80 active:bg-white/10"
+                      >
+                        Ander nummer
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -251,11 +308,12 @@ function Gasten({ onVerlopen }: { onVerlopen: (melding: string) => void }) {
                         )
                       }
                       disabled={bezigId === entry.id}
-                      className="min-h-14 shrink-0 rounded-xl border border-white/15 px-3 text-xs
+                      className="min-h-11 shrink-0 rounded-xl border border-white/15 px-3 text-xs
                                  text-tekst/70 active:bg-white/10 disabled:opacity-50"
                     >
                       Intrekken
                     </button>
+                    </div>
                   ) : null
                 }
               />

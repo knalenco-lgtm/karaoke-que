@@ -47,6 +47,8 @@ export interface QueueEntry {
   viaHost: boolean;
   /** Is deze aanvraag van het opvragende device? */
   isMijn: boolean;
+  /** Mag dit device het nummer van deze aanvraag nog wisselen (eigen aanvraag, niet bij de volgende drie)? */
+  magWisselen?: boolean;
 }
 
 /** De uitslag van de Knal-meter voor één optreden (Showcomposer, fase 13). */
@@ -87,6 +89,8 @@ export interface ShowInfo {
    * de scores van eerder blijven bewaard en komen terug als ze weer aan gaan.
    */
   scoresAan: boolean;
+  /** Gasten mogen hun eigen nummer wisselen (standaard), behalve de volgende drie in de rij. */
+  wisselenAan: boolean;
 }
 
 export interface QueueResponse {

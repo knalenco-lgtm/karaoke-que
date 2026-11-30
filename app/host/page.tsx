@@ -1,13 +1,21 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { QueueRow } from '@/components/QueueRow';
+import { useEffect, useRef, useState } from 'react';
+import { HostRij } from '@/components/HostRij';
 import type { QueueEntry } from '@/lib/types';
 import { useQueue } from '@/components/useQueue';
 import { api, ApiFout, getPin, getShow, setPin, setShow, wisPin } from '@/lib/client';
 import { Merk } from '@/components/Merk';
 import { VERRASSING_BESCHERMDE_TOP, VERRASSING_MIN_RIJ } from '@/lib/constants';
 import { zangersTekst } from '@/lib/zangers';
+
+/** Zet het element op plek `van` naar plek `naar` (voor het beeld tijdens het slepen). */
+function verplaatst<T>(lijst: T[], van: number, naar: number): T[] {
+  const kopie = [...lijst];
+  const [x] = kopie.splice(van, 1);
+  kopie.splice(naar, 0, x);
+  return kopie;
+}
 
 export default function HostPagina() {
   const [pin, setPinState] = useState<string | null>(null);
@@ -137,8 +145,11 @@ function HostPaneel({ pin, code, onAndereShow, onUitloggen }: { pin: string; cod
   }, [foutCode, onAndereShow]);
   const [bezigId, setBezigId] = useState<string | null>(null);
   const [melding, setMelding] = useState<{ tekst: string; fout: boolean } | null>(null);
-  /** Het nummer waarvoor om bevestiging gevraagd wordt, tegen misklikken. */
-  const [teStarten, setTeStarten] = useState<QueueEntry | null>(null);
+  /** De aanvraag die opengeklapt is: de acties en de bevestiging staan direct onder dat nummer. */
+  const [open, setOpen] = useState<string | null>(null);
+  /** Slepen: welke aanvraag, van welke plek, en boven welke plek hij nu hangt. */
+  const [sleep, setSleep] = useState<{ id: string; van: number; naar: number } | null>(null);
+  const lijst = useRef<HTMLUListElement>(null);
   // Is dit de show achter het vaste instapadres /go (de QR-code op het bord)?
   const [actief, setActief] = useState<boolean | null>(null);
   useEffect(() => {
@@ -156,14 +167,14 @@ function HostPaneel({ pin, code, onAndereShow, onUitloggen }: { pin: string; cod
     }
   }
 
-  async function hostActie(actie: string, requestId?: string) {
+  async function hostActie(actie: string, requestId?: string, extra: Record<string, unknown> = {}): Promise<boolean> {
     setBezigId((requestId ?? '') + actie);
     setMelding(null);
     try {
       const res = await api<{
         verrassing?: { titel: string; positie: number };
         start?: { gestart: { titel: string; zangerNaam: string } };
-      }>('/api/host', { method: 'POST', body: { actie, requestId }, pin });
+      }>('/api/host', { method: 'POST', body: { actie, requestId, ...extra }, pin });
 
       if (res.verrassing) {
         setMelding({
@@ -178,31 +189,55 @@ function HostPaneel({ pin, code, onAndereShow, onUitloggen }: { pin: string; cod
         });
       }
       await ververs();
+      return true;
     } catch (error) {
       if (error instanceof ApiFout && error.code === 'PIN') {
         wisPin();
         onUitloggen();
-        return;
+        return false;
       }
       setMelding({
         tekst: error instanceof ApiFout ? error.message : 'Actie mislukt.',
         fout: true,
       });
+      await ververs();
+      return false;
     } finally {
       setBezigId(null);
     }
   }
 
-  async function start(entry: QueueEntry) {
-    setTeStarten(null);
-    await hostActie('start', entry.id);
+  /** Slepen aan de greep: de plek volgt de vinger, loslaten verplaatst de aanvraag. */
+  function sleepStart(e: React.PointerEvent, id: string, van: number) {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setOpen(null);
+    setSleep({ id, van, naar: van });
   }
+  function sleepBeweeg(e: React.PointerEvent) {
+    if (!sleep || !lijst.current) return;
+    // De plek is het aantal andere rijen waarvan het midden boven de vinger ligt (de versleepte rij telt niet mee,
+    // anders verspringt de plek zodra de rij opschuift).
+    const naar = [...lijst.current.querySelectorAll<HTMLElement>('li[data-rij]')].filter((li) => {
+      if (li.dataset.rij === sleep.id) return false;
+      const r = li.getBoundingClientRect();
+      return r.top + r.height / 2 < e.clientY;
+    }).length;
+    if (naar !== sleep.naar) setSleep({ ...sleep, naar });
+  }
+  async function sleepEinde() {
+    const s = sleep;
+    if (!s) return;
+    if (s.naar !== s.van) await hostActie('verplaats', s.id, { positie: s.naar + 1 });
+    setSleep(null);
+  }
+
+  const rij: QueueEntry[] = data?.wachtrij ?? [];
+  const sleepPlek = sleep ? rij.findIndex((e) => e.id === sleep.id) : -1;
+  const getoond = sleep && sleepPlek !== -1 ? verplaatst(rij, sleepPlek, sleep.naar) : rij;
 
   const rijLengte = data?.wachtrij.length ?? 0;
   const magVerrassen = rijLengte >= VERRASSING_MIN_RIJ;
-
-  const knop =
-    'min-h-11 flex-1 rounded-lg border text-sm font-semibold disabled:opacity-40 px-2';
 
   return (
     <main className="mx-auto w-full max-w-lg flex-1 px-4 pt-5 pb-16">
@@ -243,6 +278,23 @@ function HostPaneel({ pin, code, onAndereShow, onUitloggen }: { pin: string; cod
             <span className="block text-sm text-tekst/60">De vaste QR-code (/go) stuurt gasten naar de actieve show.</span>
           </span>
           <input type="checkbox" role="switch" checked={actief} onChange={(e) => zetActief(e.target.checked)} className="h-7 w-12 accent-[#F03786]" aria-label="Dit is de actieve show" />
+        </label>
+      )}
+
+      {data && (
+        <label className="kaart mb-4 flex min-h-14 cursor-pointer items-center justify-between gap-3 px-4 py-3">
+          <span>
+            <span className="block font-semibold">Gasten mogen hun nummer wisselen</span>
+            <span className="block text-sm text-tekst/60">Hun eigen nummer, zolang ze niet bij de volgende drie horen.</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={data.show.wisselenAan !== false}
+            onChange={(e) => hostActie('wisselen', undefined, { aan: e.target.checked })}
+            className="h-7 w-12 accent-[#F03786]"
+            aria-label="Gasten mogen hun nummer wisselen"
+          />
         </label>
       )}
 
@@ -302,90 +354,42 @@ function HostPaneel({ pin, code, onAndereShow, onUitloggen }: { pin: string; cod
 
       {rijLengte > 0 && (
         <p className="mb-2 px-1 text-xs text-tekst/50">
-          Tik het nummer aan dat nu gaat zingen. Het vorige nummer is dan klaar.
+          Tik een nummer aan om het te starten, te verplaatsen of te verbeteren. Slepen kan aan de streepjes.
         </p>
       )}
 
-      <ul className="flex flex-col gap-2">
-        {data?.wachtrij.map((entry, i) => (
-          <QueueRow
+      <ul ref={lijst} className="flex flex-col gap-2">
+        {getoond.map((entry, i) => (
+          <HostRij
             key={entry.id}
             entry={entry}
             positie={i + 1}
-            eerstvolgende={i === 0}
-            onKlik={() => setTeStarten(entry)}
-            onderActies={
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    hostActie('skip', entry.id);
-                  }}
-                  disabled={bezigId === entry.id + 'skip'}
-                  className={`${knop} border-white/15 text-tekst/80 active:bg-white/10`}
-                >
-                  Skip ↓
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    hostActie('verwijder', entry.id);
-                  }}
-                  disabled={bezigId === entry.id + 'verwijder'}
-                  className={`${knop} border-rose-400/40 text-rose-200 active:bg-rose-500/20`}
-                >
-                  Verwijder
-                </button>
-              </>
+            aantal={getoond.length}
+            open={open === entry.id}
+            onOpen={(o) => setOpen(o ? entry.id : null)}
+            actie={(actie, requestId, extra) => hostActie(actie, requestId, extra)}
+            bezig={bezigId !== null}
+            versleept={sleep?.id === entry.id}
+            greep={
+              <span
+                role="button"
+                aria-label="Slepen om te verplaatsen"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => sleepStart(e, entry.id, i)}
+                onPointerMove={sleepBeweeg}
+                onPointerUp={sleepEinde}
+                onPointerCancel={() => setSleep(null)}
+                className="flex h-12 w-10 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-2xl text-tekst/40 select-none active:bg-white/10"
+              >
+                ≡
+              </span>
             }
           />
         ))}
       </ul>
 
-      {teStarten && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-        >
-          <div className="kaart gloed w-full max-w-sm p-6 text-center">
-            <p className="kop text-base tracking-[0.16em] text-tekst/70 uppercase">
-              Starten?
-            </p>
-            <p className="mt-2 text-xl leading-tight font-bold text-balance">{teStarten.titel}</p>
-            <p className="mt-1 text-tekst/70">
-              {zangersTekst(teStarten.zangerNaam, teStarten.extraSingers)}
-            </p>
-            <p className="mt-3 text-xs text-tekst/50">
-              Het nummer dat nu speelt, is dan klaar.
-            </p>
-
-            <button
-              type="button"
-              onClick={() => start(teStarten)}
-              disabled={bezigId === teStarten.id + 'start'}
-              className="mt-5 min-h-14 w-full rounded-xl knop-verloop text-lg font-black text-white
-                         active:brightness-90 disabled:opacity-50"
-            >
-              Ja, starten ▶
-            </button>
-            <button
-              type="button"
-              onClick={() => setTeStarten(null)}
-              className="mt-3 min-h-12 w-full rounded-xl border border-white/15 text-sm
-                         text-tekst/70 active:bg-white/10"
-            >
-              Annuleren
-            </button>
-          </div>
-        </div>
-      )}
-
       <p className="mt-10 text-center text-xs text-tekst/40">
-        Volgorde van binnenkomst · skippen zet een nummer achteraan · de Speler van de Showcomposer
-        kan een nummer als volgende zetten
+        Volgorde van binnenkomst, plus wat jij verplaatst · de Speler van de Showcomposer doet hetzelfde
       </p>
     </main>
   );

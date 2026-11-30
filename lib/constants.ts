@@ -29,5 +29,7 @@ export const MAX_ZANGER_LENGTE = 40;
 export const VERRASSING_MIN_RIJ = 30;
 /** De bovenste posities blijven buiten de loting: die zijn bijna aan de beurt. */
 export const VERRASSING_BESCHERMDE_TOP = 5;
+/** De volgende zoveel in de rij kunnen hun nummer niet meer wisselen: ze zijn bijna aan de beurt. */
+export const WISSEL_BESCHERMDE_TOP = 3;
 /** Hoe vaak de clients de wachtrij opnieuw ophalen. */
 export const POLL_MS = 4000;

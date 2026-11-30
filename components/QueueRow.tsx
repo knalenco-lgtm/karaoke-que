@@ -15,9 +15,11 @@ interface Props {
   onderActies?: ReactNode;
   /** Maakt de hele rij aanklikbaar (hostpagina). */
   onKlik?: () => void;
+  /** Wordt nu versleept (hostpagina). */
+  versleept?: boolean;
 }
 
-export function QueueRow({ entry, positie, eerstvolgende, acties, onderActies, onKlik }: Props) {
+export function QueueRow({ entry, positie, eerstvolgende, acties, onderActies, onKlik, versleept }: Props) {
   const inhoud = (
     <>
       <div className="flex items-center gap-3">
@@ -52,12 +54,12 @@ export function QueueRow({ entry, positie, eerstvolgende, acties, onderActies, o
 
   const opmaak = `kaart px-3 py-3 ${eerstvolgende ? 'gloed' : ''} ${
     entry.isMijn ? 'border-roze/50' : ''
-  }`;
+  } ${versleept ? 'relative z-10 border-oranje bg-oranje/15 shadow-2xl' : ''}`;
 
   if (!onKlik) return <li className={opmaak}>{inhoud}</li>;
 
   return (
-    <li className={`${opmaak} cursor-pointer active:bg-roze/15`} onClick={onKlik}>
+    <li data-rij={entry.id} className={`${opmaak} cursor-pointer active:bg-roze/15`} onClick={onKlik}>
       {inhoud}
     </li>
   );

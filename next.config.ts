@@ -13,7 +13,7 @@ const nextConfig: NextConfig = {
         source: '/api/:pad*',
         headers: [
           { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET, POST, DELETE, OPTIONS' },
+          { key: 'Access-Control-Allow-Methods', value: 'GET, POST, PATCH, DELETE, OPTIONS' },
           { key: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, x-host-pin' },
           { key: 'Access-Control-Max-Age', value: '86400' },
         ],
