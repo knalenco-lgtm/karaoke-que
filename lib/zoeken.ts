@@ -79,7 +79,25 @@ export function afstand(a: string, b: string, max: number): number {
 
 /** Hoeveel fouten een woord van deze lengte mag hebben. */
 function fouten(lengte: number): number {
-  return lengte >= 8 ? 2 : lengte >= 4 ? 1 : 0;
+  return lengte >= 10 ? 3 : lengte >= 6 ? 2 : lengte >= 4 ? 1 : 0;
+}
+
+/** Hoe een woord klinkt: wie op het gehoor spelt ("rapsodie", "bakstreet", "kwien") komt op dezelfde sleutel uit. */
+export function klank(woord: string): string {
+  return woord
+    .replace(/ph/g, 'f')
+    .replace(/ck/g, 'k')
+    .replace(/qu/g, 'kw')
+    .replace(/x/g, 'ks')
+    .replace(/ij|ei|ey|ie|ee|ea/g, 'y')
+    .replace(/ou/g, 'au')
+    .replace(/[rtg]h/g, (m) => m[0])
+    .replace(/c(?=[eiy])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/v/g, 'f')
+    .replace(/i/g, 'y')
+    .replace(/(.)\1+/g, '$1');
 }
 
 interface Regel {
@@ -111,6 +129,14 @@ export function maakZoeker(rijen: Rij[]): Zoeker {
     }
   });
   const woorden = [...index.keys()];
+  const klanken = new Map<string, string[]>();
+  for (const w of woorden) {
+    if (w.length < 3) continue;
+    const k = klank(w);
+    const l = klanken.get(k);
+    if (l) l.push(w);
+    else klanken.set(k, [w]);
+  }
 
   /** Per regel de beste score voor één zoekwoord: heel woord 3, begin 2,2, tikfout 1,2 tot 1,6, midden in een woord 1. */
   function voorTerm(term: string, strikt: boolean): Map<number, number> {
@@ -119,6 +145,8 @@ export function maakZoeker(rijen: Rij[]): Zoeker {
       for (const i of index.get(woord) ?? []) if ((scores.get(i) ?? 0) < score) scores.set(i, score);
     };
     const max = strikt ? 0 : fouten(term.length);
+    // Op het gehoor gespeld: bijna zo goed als het begin van een woord.
+    if (!strikt && term.length >= 3) for (const w of klanken.get(klank(term)) ?? []) zet(w, 2);
     for (const w of woorden) {
       if (w === term) zet(w, 3);
       else if (w.startsWith(term)) zet(w, 2.2);
@@ -126,7 +154,7 @@ export function maakZoeker(rijen: Rij[]): Zoeker {
       else if (max > 0 && w.length >= 3) {
         // Het hele woord met een tikfout, of het begin ervan (je bent nog aan het typen).
         const heel = afstand(term, w, max);
-        if (heel <= max) zet(w, 1.7 - 0.25 * heel);
+        if (heel <= max) zet(w, 1.7 - 0.2 * heel);
         else if (w.length > term.length && afstand(term, w.slice(0, term.length), max) <= max) zet(w, 1.2);
       }
     }
@@ -174,6 +202,26 @@ export function maakZoeker(rijen: Rij[]): Zoeker {
     // Eerst zonder tikfouten; alleen als dat weinig oplevert ook met (dat kost meer rekenwerk).
     neem(true);
     if (beste.size < limiet) neem(false);
+    // Nog steeds weinig, en minstens drie woorden: dan mag een deel van de woorden ontbreken ("hit me baby
+    // one more time" vindt "...Baby One More Time"). Zo'n treffer staat altijd onder een treffer met alle woorden.
+    if (beste.size < limiet && termen.length >= 3) {
+      const nodig = Math.max(2, Math.ceil(termen.length / 2));
+      const som = new Map<number, [number, number]>();
+      for (const term of termen) {
+        for (const [i, v] of voorTerm(term, false)) {
+          const x = som.get(i);
+          if (x) { x[0] += 1; x[1] += v; }
+          else som.set(i, [1, v]);
+        }
+      }
+      for (const [i, [aantal, s]] of som) {
+        if (aantal < nodig || aantal === termen.length || beste.has(i)) continue;
+        // Staat de hele titel in de zoekopdracht, dan is dit waarschijnlijk het bedoelde nummer.
+        const r = regels[i];
+        const gedekt = r.titel.length ? r.titel.filter((w) => termen.some((t) => w === t || afstand(t, w, 1) <= 1 || klank(t) === klank(w))).length / r.titel.length : 0;
+        beste.set(i, s / termen.length - 0.6 * (termen.length - aantal) + 1.2 * gedekt);
+      }
+    }
 
     const lijst = [...beste].map(([i, score]) => {
       const r = regels[i];

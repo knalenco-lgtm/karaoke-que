@@ -36,6 +36,30 @@ const z = maakZoeker([...VAST, ...catalogus.filter((r) => !ids.has(r[0]))]);
 const eerste = (q) => z.zoek(q)[0]?.titel;
 const top = (q, n = 3) => z.zoek(q).slice(0, n).map((r) => r.titel);
 
+test('een deel van de woorden mag ontbreken, onder de treffers met alle woorden', () => {
+  const r = z.zoek('hit me baby one more time');
+  if (catalogus.length) {
+    assert.equal(r[0].titel, 'Hit Me Baby One More Time');
+    assert.deepEqual([r[1].titel, r[1].artiest], ['...Baby One More Time', 'Britney Spears']);
+  }
+  // Twee woorden blijven streng: geen treffers op één woord.
+  assert.ok(z.zoek('tinto xyzxyz').length === 0);
+});
+
+test('niet streng op spelfouten: op het gehoor gespeld en meer dan één fout', { skip: catalogus.length === 0 }, () => {
+  const bij = (q, titel, n = 3) => assert.ok(top(q, n).includes(titel), `${q}: ${top(q, n).join(' | ')}`);
+  bij('bohemian rapsodie', 'Bohemian Rhapsody');
+  bij('bohemien rapsody', 'Bohemian Rhapsody');
+  bij('swiet karoline', 'Sweet Caroline');
+  bij('dansing kwien', 'Dancing Queen');
+  bij('mr britside', 'Mr. Brightside');
+  bij('livin on a preyer', "Livin' on a Prayer");
+  bij('zij geloofd in mei', 'Zij gelooft in mij');
+  bij('britny spears toxic', 'Toxic');
+  bij('wonderwal oasis', 'Wonderwall');
+  bij('hit me babie one more tyme', '...Baby One More Time');
+});
+
 test('normaliseren: hoofdletters, accenten, leestekens en losse letters', () => {
   assert.equal(normalize('Y.M.C.A.'), 'ymca');
   assert.equal(normalize('y m c a'), 'ymca');
